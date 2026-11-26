@@ -2135,9 +2135,13 @@ async fn handle_selection(app: tauri::AppHandle) {
         .internal_copy
         .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     if text.is_empty() {
-        let msg = uia_err.unwrap_or_else(capture_hint);
+        // UIA 的报错可能很长（含每个祖先元素的诊断），只放日志；
+        // 界面上给的是能直接照做的指引。
+        if let Some(e) = &uia_err {
+            eprintln!("[热键] UIA 报错: {e}");
+        }
         eprintln!("[热键] 没抓到选区，显示提示");
-        show_popup_error(&app, &msg, cx, cy).await;
+        show_popup_error(&app, &capture_hint(), cx, cy).await;
         return;
     }
     eprintln!("[热键] 抓到选区 {} 字，开始翻译", text.chars().count());

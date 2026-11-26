@@ -24,7 +24,7 @@ use std::sync::mpsc::{sync_channel, SyncSender};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_C, VK_CONTROL, VIRTUAL_KEY,
+    VK_C, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW,
@@ -51,7 +51,7 @@ const DRAG_CONFIRM_MOVES: u32 = 2;
 const DRAG_MIN_MS: u64 = 160;
 /// 复制后读剪贴板的重试次数与间隔
 const COPY_RETRY: usize = 3;
-const COPY_RETRY_MS: u64 = 120;
+const COPY_RETRY_MS: u64 = 160;
 /// 两次抓取之间的最小间隔
 const COOLDOWN: std::time::Duration = std::time::Duration::from_millis(500);
 /// 判定成立后，等选区状态在目标程序里稳定下来的时间。
@@ -356,7 +356,15 @@ fn send_ctrl_c() {
             },
         },
     };
+    // 先松开可能还按着的修饰键：热键是 Ctrl+Alt+. 时，
+    // 残留的 Alt 会让目标软件把 Ctrl+C 当成 Ctrl+Alt+C 而拒绝复制。
     let seq = [
+        key(VK_LMENU, true),
+        key(VK_RMENU, true),
+        key(VK_LSHIFT, true),
+        key(VK_RSHIFT, true),
+        key(VK_LWIN, true),
+        key(VK_RWIN, true),
         key(VK_CONTROL, false),
         key(VK_C, false),
         key(VK_C, true),

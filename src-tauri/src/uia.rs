@@ -13,7 +13,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_C, VK_CONTROL, VIRTUAL_KEY,
+    VK_C, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VIRTUAL_KEY,
 };
 use std::mem::size_of;
 use serde::Serialize;
@@ -75,7 +75,11 @@ pub fn read_selection() -> Result<Selection, String> {
             }
         }
 
-        Err(format!("未读到选区（{diag}）"))
+        // 诊断串很长（每个祖先元素一条），只能进日志。
+        // 之前直接拼进错误信息，结果被当成提示文本弹到用户面前，
+        // 出现"未选区（光标）[光标][]文本模式=false; ..."这种一屏乱码。
+        eprintln!("[选区] UIA 没读到选区。诊断: {diag}");
+        Err("没读到选区".into())
     }
 }
 
@@ -119,6 +123,19 @@ pub fn copy_selection_and_read() -> Result<String, String> {
     }
     std::thread::sleep(std::time::Duration::from_millis(60));
 
+    // 关键：把**我们自己热键里残留的修饰键**先松开。
+    // 默认热键是 Ctrl+Alt+. ，触发时 Alt 还物理按着；此时注入 Ctrl+C，
+    // 目标软件收到的是 Ctrl+Alt+C —— VS Code 不会复制，于是"快捷键一按就报错"。
+    // 这里先补发几个 keyup（没按下时是空操作），再发 Ctrl+C。
+    for vk in [
+        VK_LMENU, VK_RMENU, // Alt
+        VK_LSHIFT, VK_RSHIFT, // Shift
+        VK_LWIN, VK_RWIN, // Win
+    ] {
+        tap(vk, true);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+
     tap(VK_CONTROL, false); // Ctrl 按下
     std::thread::sleep(std::time::Duration::from_millis(25));
     tap(VK_C, false); // C 按下
@@ -126,8 +143,18 @@ pub fn copy_selection_and_read() -> Result<String, String> {
     tap(VK_C, true); // C 抬起
     std::thread::sleep(std::time::Duration::from_millis(15));
     tap(VK_CONTROL, true); // Ctrl 抬起
-    std::thread::sleep(std::time::Duration::from_millis(260));
-    let result = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+
+    // 轮询等剪贴板变化：Electron 类程序（VS Code）落剪贴板比记事本慢，
+    // 固定等 260ms 经常读到的还是哨兵。最多等 900ms。
+    let mut result = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+    for _ in 0..12 {
+        let done = matches!(&result, Ok(t) if t != SENTINEL && !t.trim().is_empty());
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        result = arboard::Clipboard::new().and_then(|mut c| c.get_text());
+    }
 
     // 还原剪贴板（写回之前内容）
     if let Some(s) = saved.clone() {
@@ -138,10 +165,10 @@ pub fn copy_selection_and_read() -> Result<String, String> {
 
     match result {
         // 还是哨兵 → 没复制成功（软件抵抗模拟按键）
-        Ok(t) if t == SENTINEL => Err(
-            "没抓到选区：目标软件没有响应模拟的 Ctrl+C。请手动 Ctrl+C 后用「复制即译」，或选中后按快捷键重试。"
-                .to_string(),
-        ),
+        Ok(t) if t == SENTINEL => {
+            eprintln!("[选区] 模拟 Ctrl+C 未生效（剪贴板仍是哨兵）");
+            Err("没抓到选区：目标软件没响应模拟复制。请确认选中了文字后重试，或手动 Ctrl+C 用「复制即译」。".to_string())
+        }
         Ok(t) => {
             let t = t.trim().to_string();
             if t.is_empty() {
