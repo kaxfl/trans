@@ -225,7 +225,7 @@ listen("popup:show", (ev) => {
     partsEl.innerHTML = "";
     show(sensesEl, false);
     show(dstEl, true);
-    dstEl.textContent = p.translated || "（无结果）";
+    dstEl.innerHTML = decorate(p.translated || "（无结果）");
     setHint(textHint(p));
   }
 
@@ -283,3 +283,18 @@ function applyPopupTheme(t) {
   } catch (e) {}
 })();
 listen("theme:changed", (ev) => applyPopupTheme(ev.payload));
+
+// 把译文里的"命令 / 标识符"标成等宽字体，和散文区分开。
+// 只认两类明确特征，避免把普通英文单词（如 OpenAI、Gradle）也标掉：
+//   1. 命令行参数：--refresh-dependencies、-Xmx4g
+//   2. 带下划线或点号的标识符：build.gradle、set_target_lang
+const TOKEN_RE = /(--?[A-Za-z][\w.\-=]*|[A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*){1,}|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)/g;
+
+function decorate(text) {
+  // 先做 HTML 转义，再插入 <code>，顺序不能反
+  const esc = text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  return esc.replace(TOKEN_RE, (m) => `<code class="tok">${m}</code>`);
+}

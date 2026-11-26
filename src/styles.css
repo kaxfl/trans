@@ -171,8 +171,14 @@ body {
 }
 
 /* 译文区：左侧一条 2px 主色线，暗示"这是结果" */
+/* 译文用比例字体而不是等宽：等宽适合源码，中英混排的译文会显得机械 */
 .result {
   border-left: 2px solid rgba(62, 207, 142, 0.5);
+  font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.75;
+  letter-spacing: 0.012em;
+  font-feature-settings: "palt" 1, "kern" 1, "liga" 1;
 }
 
 /* ---------------- 状态行 ---------------- */
