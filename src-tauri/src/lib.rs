@@ -2478,6 +2478,11 @@ fn translation_allowed(app: &tauri::AppHandle, text: &str) -> bool {
     // 选中中文默认不翻（避免点中中文段落就被弹窗打扰）。
     // 但目标语言不是中文时（用户在设置里选了 English / 日本語 等），
     // 说明他就是想把中文译出去 —— 此时不该拦。
+    // 中英混排是例外：用户要的是"把里面的英文译成中文，中文原样保留"，
+    // 这属于正常使用场景，不该被"中文不翻"拦住，也不必先去打开那个开关。
+    if engine::is_mixed(text) {
+        return true;
+    }
     let cn_source = engine::has_cjk(text) && engine::is_zh_target(engine::auto_target(text));
     if cn_source && !st.cn_ok.load(std::sync::atomic::Ordering::Relaxed) {
         return false;
@@ -2530,6 +2535,150 @@ pub(crate) async fn show_popup_loading_public(
     source: &str,
 ) {
     show_popup_loading(app, x, y, w, h, source).await;
+}
+
+/// 把文本切成「ASCII 片段 / 非 ASCII 片段」，顺序不变。
+///
+/// 用于中英混排：中文留着不动，只把英文片段送去翻译。
+/// 空格、标点跟着 ASCII 片段走，回填时保留原来的首尾空白，避免拼出来粘连。
+fn split_ascii_runs(text: &str) -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_ascii: Option<bool> = None;
+    for c in text.chars() {
+        let a = c.is_ascii();
+        match cur_ascii {
+            Some(prev) if prev == a => cur.push(c),
+            Some(_) => {
+                out.push((cur_ascii.unwrap(), std::mem::take(&mut cur)));
+                cur.push(c);
+                cur_ascii = Some(a);
+            }
+            None => {
+                cur.push(c);
+                cur_ascii = Some(a);
+            }
+        }
+    }
+    if let Some(a) = cur_ascii {
+        out.push((a, cur));
+    }
+    out
+}
+
+/// 中英混排专用翻译：逐段翻译英文，中文原样拼回。
+///
+/// 为什么不整段丢给引擎：百度对"中文+英文"混排会判定源语言为中文，
+/// 直接原样返回（zh→zh 是空操作）。实测确认，所以只能自己拆。
+async fn translate_mixed_only(
+    app: &tauri::AppHandle,
+    text: &str,
+    target: &str,
+) -> Option<String> {
+    let segs = crate::split_ascii_runs(text);
+    // 选出值得翻译的英文片段：至少 3 个字母（纯数字/标点跳过）
+    let idxs: Vec<usize> = segs
+        .iter()
+        .enumerate()
+        .filter(|(_, (is_ascii, seg))| {
+            *is_ascii && seg.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 3
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if idxs.is_empty() {
+        return None;
+    }
+
+    let pieces: Vec<String> = idxs
+        .iter()
+        .map(|&i| segs[i].1.trim().to_string())
+        .collect();
+
+    // 先看能不能本地解决：标识符（set_politics）和术语（mod）不该丢给引擎。
+    // 引擎会把 mod 译成"摩登派青年"、set_politics 译成"集政治"，
+    // 而我们自己的术语表给出的"模组 / 设置政治"才对游戏玩家有用。
+    let mut local: Vec<Option<String>> = Vec::with_capacity(pieces.len());
+    for p in &pieces {
+        let is_ident = p.contains('_') || p.contains('.') || {
+            let mut prev_lower = false;
+            let mut camel = false;
+            for c in p.chars() {
+                if c.is_uppercase() && prev_lower {
+                    camel = true;
+                    break;
+                }
+                prev_lower = c.is_lowercase();
+            }
+            camel
+        };
+        let hit = if is_ident {
+            glossary::lookup_identifier(p)
+        } else {
+            glossary::lookup(&p.to_ascii_lowercase()).map(|s| s.to_string())
+        };
+        local.push(hit);
+    }
+
+    // 只有本地没命中的才送去翻译
+    let remote_pos: Vec<usize> = (0..pieces.len()).filter(|&i| local[i].is_none()).collect();
+    let mut remote_out: Vec<String> = Vec::new();
+    if !remote_pos.is_empty() {
+        let joined = remote_pos
+            .iter()
+            .map(|&i| pieces[i].clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (id, cfg) = {
+            let st = app.state::<AppState>();
+            let id = st.engine_id.lock().unwrap().clone();
+            let cfg = st.local_cfg.lock().unwrap().clone();
+            (id, cfg)
+        };
+        let r = translate_with_fallback(&joined, target, &id, &cfg, None)
+            .await
+            .ok()?;
+        remote_out = r
+            .translated
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if remote_out.len() != remote_pos.len() {
+            eprintln!(
+                "[翻译] 混排分段翻译行数不匹配（{} 段 → {} 行），改用兜底",
+                remote_pos.len(),
+                remote_out.len()
+            );
+            return None;
+        }
+    }
+
+    // 组装每一段的最终译文
+    let mut finals: Vec<String> = Vec::with_capacity(pieces.len());
+    let mut ri = 0usize;
+    for i in 0..pieces.len() {
+        if let Some(t) = &local[i] {
+            finals.push(t.clone());
+        } else {
+            finals.push(remote_out[ri].clone());
+            ri += 1;
+        }
+    }
+
+    let mut out = String::new();
+    for (i, (_, seg)) in segs.iter().enumerate() {
+        if let Some(pos) = idxs.iter().position(|&x| x == i) {
+            // 保留片段原来的首尾空白
+            let lead = seg.len() - seg.trim_start().len();
+            let trail = seg.len() - seg.trim_end().len();
+            out.push_str(&seg[..lead]);
+            out.push_str(&finals[pos]);
+            out.push_str(&seg[seg.len() - trail..]);
+        } else {
+            out.push_str(seg);
+        }
+    }
+    Some(out)
 }
 
 /// 划词路径专用：一次翻译，直接出结果（不重复校验、不重复翻译）。
@@ -2587,6 +2736,26 @@ pub(crate) async fn translate_and_emit(app: &tauri::AppHandle, text: &str) {
         }
         let _ = app.emit("popup:show", payload);
         return;
+    }
+
+    // ②.5 中英混排：只翻译英文，中文原样保留
+    if engine::is_mixed(text) {
+        if let Some(merged) = translate_mixed_only(app, text, target).await {
+            let payload = PopupPayload {
+                source: text.to_string(),
+                translated: merged,
+                cached: false,
+                hit_count: 1,
+                src_kind: "mixed".into(),
+                engine_label: engine_label(&id, "mixed").0,
+                parts: Vec::new(),
+                senses: Vec::new(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                ..Default::default()
+            };
+            let _ = app.emit("popup:show", payload);
+            return;
+        }
     }
 
     // ③ 翻一次
@@ -3596,6 +3765,28 @@ who described translation as the judicious blending of these two modes.";
 you can run `gradlew --refresh-dependencies` to refresh the local cache. `gradlew clean` to reset \
 everything {this does not affect your code} and then start the process again.";
         assert!(!looks_like_code(t), "带花括号注释和 --flag 的英文段落被误判成代码");
+    }
+
+    #[test]
+    fn split_keeps_order_and_whitespace() {
+        let segs = crate::split_ascii_runs("这个 mod 里的 set_politics 决定");
+        // 拼回去必须和原文一模一样
+        let rejoined: String = segs.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(rejoined, "这个 mod 里的 set_politics 决定");
+        // 至少有两段 ASCII
+        assert!(segs.iter().filter(|(a, _)| *a).count() >= 2);
+    }
+
+    #[test]
+    fn mixed_detection() {
+        // 中文 + 英文单词 → 混排
+        assert!(crate::engine::is_mixed("这个 mod 里的 set_politics 决定 ruling_party"));
+        // 纯中文 → 不是
+        assert!(!crate::engine::is_mixed("这是一段纯中文的说明文字"));
+        // 纯英文 → 不是
+        assert!(!crate::engine::is_mixed("the quick brown fox jumps over the lazy dog"));
+        // 中文里夹一个英文词 → 不算混排（避免把正常中文句子也拆）
+        assert!(!crate::engine::is_mixed("这个问题很 common 但只有一词"));
     }
 
     #[test]

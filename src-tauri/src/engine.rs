@@ -752,6 +752,42 @@ pub fn detect_source(text: &str) -> &'static str {
     }
 }
 
+/// 中英混排（既有汉字，又有成词的英文）。
+///
+/// 为什么要单独识别：游戏 mod 的说明、技术文档经常是"中文注释 + 英文术语"混着写。
+/// 这种文本既不该当成纯中文（被"中文不翻"拦掉），也不该当成纯英文（翻成英文）。
+/// 正确处理是：**英文部分译成中文，中文部分原样保留**。
+pub fn is_mixed(text: &str) -> bool {
+    let mut han = 0usize;
+    let mut latin_letters = 0usize;
+    let mut latin_words = 0usize;
+    let mut in_word = false;
+    for c in text.chars() {
+        if is_han(c) {
+            han += 1;
+            in_word = false;
+        } else if c.is_ascii_alphabetic() {
+            latin_letters += 1;
+            if !in_word {
+                latin_words += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    // 至少 2 个汉字 + 至少 2 个英文单词，且汉字没有压倒性占多数
+    if han < 2 || latin_words < 2 || latin_letters < 4 {
+        return false;
+    }
+    let total = text.chars().filter(|c| !c.is_whitespace()).count().max(1);
+    (han as f64 / total as f64) < 0.75
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x4E00..=0x9FFF)
+}
+
 /// 判定翻译方向。
 ///
 /// 规则：
@@ -762,6 +798,11 @@ pub fn auto_target(text: &str) -> &'static str {
     let pref = target_pref();
     let src = detect_source(text);
     if pref == "auto" {
+        // 中英混排：一律译成中文（英文→中文，中文原样留着），
+        // 不能因为"汉字数量多"就判成中文源去翻成英文。
+        if is_mixed(text) {
+            return "zh-CN";
+        }
         return if is_zh_target(src) { "en" } else { "zh-CN" };
     }
     let pref_static = match pref.as_str() {
