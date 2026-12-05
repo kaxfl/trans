@@ -106,79 +106,59 @@ unsafe fn try_selection_from(elem: &IUIAutomationElement) -> Option<Selection> {
 /// 复制并读取当前选区，结束时**还原剪贴板**（不占用/不破坏用户的剪贴板）。
 /// 用于 UIA 读不到选区（IDEA、部分编辑器等）时，Alt+X 内部自动复制。
 pub fn copy_selection_and_read() -> Result<String, String> {
-    /// 复制前先往剪贴板写这个哨兵。
-    /// 复制完如果读到的还是它，说明 Ctrl+C 根本没生效——此时绝不能把
-    /// "剪贴板里的旧内容"当成用户选中的文字（之前就是把一段旧调试日志
-    /// 当成了选区去翻译，弹出来一坨莫名其妙的文本）。
-    const SENTINEL: &str = "\u{1}JFY_NO_COPY\u{1}";
-
-    // 保存当前剪贴板文本，用于之后还原
-    let saved = arboard::Clipboard::new()
-        .ok()
-        .and_then(|mut c| c.get_text().ok());
-
-    // 写入哨兵，等系统处理完再发 Ctrl+C
-    if let Ok(mut c) = arboard::Clipboard::new() {
-        let _ = c.set_text(SENTINEL);
+    // 只读剪贴板：**不写哨兵、不还原**。
+    //
+    // 以前的实现是"写哨兵 → Ctrl+C → 读 → 把旧内容写回去"，
+    // 这会在 Windows 剪贴板历史里留下三条记录，而且"写回旧内容"会让
+    // 旧的截图重新变成最新的那一项——
+    // 用户看到的现象就是：刚截的图粘不出来、粘出来是上一张、历史顺序反了。
+    //
+    // 现在改成用**剪贴板序列号**判断复制有没有生效，全程不写剪贴板。
+    let seq_before = clipboard_seq();
+    send_ctrl_c_safe();
+    let mut text = String::new();
+    for _ in 0..12 {
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        if clipboard_seq() != seq_before {
+            if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                if !t.trim().is_empty() {
+                    text = t.trim().to_string();
+                    break;
+                }
+            }
+        }
     }
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    if text.is_empty() {
+        return Err("没抓到选区：目标软件没响应模拟复制。请确认选中了文字后重试，或手动 Ctrl+C 用「复制即译」。".to_string());
+    }
+    Ok(text)
+}
 
-    // 关键：把**我们自己热键里残留的修饰键**先松开。
-    // 默认热键是 Ctrl+Alt+. ，触发时 Alt 还物理按着；此时注入 Ctrl+C，
-    // 目标软件收到的是 Ctrl+Alt+C —— VS Code 不会复制，于是"快捷键一按就报错"。
-    // 这里先补发几个 keyup（没按下时是空操作），再发 Ctrl+C。
+/// 剪贴板序列号：内容每变一次就 +1。用来判断"我们的 Ctrl+C 有没有生效"，
+/// 比写哨兵干净得多——不需要动剪贴板。
+fn clipboard_seq() -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// 合成 Ctrl+C（先松开可能残留的修饰键，否则会变成 Ctrl+Alt+C）。
+fn send_ctrl_c_safe() {
     for vk in [
-        VK_LMENU, VK_RMENU, // Alt
-        VK_LSHIFT, VK_RSHIFT, // Shift
-        VK_LWIN, VK_RWIN, // Win
+        VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN,
     ] {
         tap(vk, true);
     }
-    std::thread::sleep(std::time::Duration::from_millis(30));
-
-    tap(VK_CONTROL, false); // Ctrl 按下
-    std::thread::sleep(std::time::Duration::from_millis(25));
-    tap(VK_C, false); // C 按下
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    tap(VK_CONTROL, false);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    tap(VK_C, false);
     std::thread::sleep(std::time::Duration::from_millis(15));
-    tap(VK_C, true); // C 抬起
+    tap(VK_C, true);
     std::thread::sleep(std::time::Duration::from_millis(15));
-    tap(VK_CONTROL, true); // Ctrl 抬起
-
-    // 轮询等剪贴板变化：Electron 类程序（VS Code）落剪贴板比记事本慢，
-    // 固定等 260ms 经常读到的还是哨兵。最多等 900ms。
-    let mut result = arboard::Clipboard::new().and_then(|mut c| c.get_text());
-    for _ in 0..12 {
-        let done = matches!(&result, Ok(t) if t != SENTINEL && !t.trim().is_empty());
-        if done {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(70));
-        result = arboard::Clipboard::new().and_then(|mut c| c.get_text());
-    }
-
-    // 还原剪贴板（写回之前内容）
-    if let Some(s) = saved.clone() {
-        if let Ok(mut c) = arboard::Clipboard::new() {
-            let _ = c.set_text(s);
-        }
-    }
-
-    match result {
-        // 还是哨兵 → 没复制成功（软件抵抗模拟按键）
-        Ok(t) if t == SENTINEL => {
-            eprintln!("[选区] 模拟 Ctrl+C 未生效（剪贴板仍是哨兵）");
-            Err("没抓到选区：目标软件没响应模拟复制。请确认选中了文字后重试，或手动 Ctrl+C 用「复制即译」。".to_string())
-        }
-        Ok(t) => {
-            let t = t.trim().to_string();
-            if t.is_empty() {
-                Err("选区是空的".to_string())
-            } else {
-                Ok(t)
-            }
-        }
-        Err(e) => Err(format!("读取剪贴板失败: {e}")),
-    }
+    tap(VK_CONTROL, true);
 }
 
 /// 发送一次键盘事件（up 为抬起）。

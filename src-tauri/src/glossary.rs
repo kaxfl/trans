@@ -29,7 +29,7 @@ pub fn lookup(word: &str) -> Option<&'static str> {
 fn exact(w: &str) -> Option<&'static str> {
     Some(match w {
         // ---- 游戏 mod 常用词（HOI4 等）----
-        "mod" | "mods" => "模组",
+        "mods" => "模组",
         "modding" => "做模组",
         "politics" => "政治",
         "political" => "政治的",
@@ -39,16 +39,15 @@ fn exact(w: &str) -> Option<&'static str> {
         "elect" => "选举",
         "frequency" => "频率",
         "restart" | "restarts" => "重启",
-        "reload" => "重新加载",
-        "save" | "saves" => "存档",
-        "load" | "loads" => "读取",
+        "saves" => "存档",
+        "loads" => "读取",
         "campaign" => "战役",
         "faction" | "factions" => "阵营",
-        "focus" | "focuses" => "国策",
+        "focuses" => "国策",
         "decision" | "decisions" => "决议",
-        "event" | "events" => "事件",
+        "events" => "事件",
         "province" | "provinces" => "省份",
-        "state" | "states" => "州",
+        "states" => "州",
         "division" | "divisions" => "师",
         "troop" | "troops" => "部队",
         "war" | "wars" => "战争",
@@ -63,10 +62,7 @@ fn exact(w: &str) -> Option<&'static str> {
         "army" => "陆军",
         "navy" => "海军",
         "airforce" | "air" => "空军",
-        "player" => "玩家",
         "game" => "游戏",
-        "check" => "检查",
-        "version" => "版本",
 
         // ---- 常见缩写 ----
         "arg" | "args" | "argv" => "参数",

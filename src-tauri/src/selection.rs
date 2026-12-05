@@ -470,63 +470,62 @@ pub fn capture_selection() -> Result<String, String> {
     INTERNAL_COPY_DEPTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _guard = Guard;
 
-    let saved_text = arboard::Clipboard::new()
-        .ok()
-        .and_then(|mut c| c.get_text().ok());
-    let saved_image = arboard::Clipboard::new()
-        .ok()
-        .and_then(|mut c| c.get_image().ok());
-    let before_hash = saved_text.as_deref().map(hash_of);
-
-    let mut got: Option<String> = None;
-    for attempt in 0..COPY_RETRY {
+    // **只读剪贴板**：不保存/还原旧内容，不写哨兵。
+    //
+    // 旧实现是"存旧 → 写哨兵 → Ctrl+C → 读 → 写回旧内容"，
+    // 每写一次 Windows 剪贴板历史就多一条；最后"写回旧内容"还会让
+    // 旧的截图重新变成最新项——用户遇到的就是：
+    // 刚截的图粘不出来、粘出来是上一张、Win+V 里顺序还是反的。
+    //
+    // 改用剪贴板序列号判断复制是否生效，全程不写剪贴板。
+    let seq_before = clipboard_seq();
+    let mut text: Option<String> = None;
+    for _ in 0..COPY_RETRY {
         send_ctrl_c();
-        std::thread::sleep(std::time::Duration::from_millis(COPY_RETRY_MS));
-        if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
-            let t = t.trim().to_string();
-            if t.is_empty() {
-                continue;
+        for _ in 0..6 {
+            std::thread::sleep(std::time::Duration::from_millis(70));
+            if clipboard_seq() != seq_before {
+                if let Ok(t) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+                    let t = t.trim().to_string();
+                    if !t.is_empty() {
+                        text = Some(t);
+                    }
+                }
             }
-            let h = hash_of(&t);
-            if Some(h) != before_hash {
-                got = Some(t);
+            if text.is_some() {
                 break;
             }
-            // 内容没变：可能是"选中的就是剪贴板原内容"，也可能是没复制成功。
-            // 最后一次接受它，覆盖"连续翻译同一段文字"的场景。
-            if attempt + 1 == COPY_RETRY {
-                got = Some(t);
-            }
+        }
+        if text.is_some() {
+            break;
         }
     }
 
-    // 还原用户剪贴板
-    if let Some(img) = saved_image {
-        if let Ok(mut c) = arboard::Clipboard::new() {
-            let _ = c.set_image(img);
-        }
-    } else if let Some(t) = saved_text {
-        if let Ok(mut c) = arboard::Clipboard::new() {
-            let _ = c.set_text(t);
-        }
-    }
-
-    // 标记"内部复制刚结束"，让剪贴板监听在接下来一小段时间里忽略变化
-    if let Ok(mut g) = LAST_INTERNAL_AT.lock() {
-        *g = Some(std::time::Instant::now());
-    }
-
-    match got {
-        Some(t) if t.is_empty() => Err("选区为空".into()),
+    match text {
         Some(t) => {
-            // 记下来，供剪贴板监听识别"这是我们自己刚抓的"
+            // 记录"这次是我们自己抓的"，让剪贴板监听在接下来一小段时间里忽略
             if let Ok(mut g) = LAST_INTERNAL_TEXT.lock() {
                 *g = Some(t.clone());
             }
+            if let Ok(mut g) = LAST_INTERNAL_AT.lock() {
+                *g = Some(std::time::Instant::now());
+            }
             Ok(t)
         }
-        None => Err("没抓到选区（该软件可能不响应合成按键）".into()),
+        None => {
+            dbg("模拟 Ctrl+C 后剪贴板没有变化（未复制成功）");
+            Err("没抓到选区：目标软件没响应模拟复制。请确认选中了文字后重试，或手动 Ctrl+C 用「复制即译」。".to_string())
+        }
     }
+}
+
+/// 剪贴板序列号：内容每变一次 +1，用来判断"复制是否生效"，不需要写剪贴板。
+fn clipboard_seq() -> u32 {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetClipboardSequenceNumber() -> u32;
+    }
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// 记录"用户刚选中了这个区域"，等鼠标移上来再翻译。
