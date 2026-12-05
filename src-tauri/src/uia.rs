@@ -2,21 +2,21 @@
 //! 阻塞调用，应在 spawn_blocking 里执行。仅适用于通过 UIA 暴露文本选区的程序
 //! （浏览器、Office、编辑器、终端等）；游戏/自绘界面读不到。
 
+use serde::Serialize;
+use std::mem::size_of;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextRange,
-    IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, UIA_TextPatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_C, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
-use std::mem::size_of;
-use serde::Serialize;
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 #[derive(Serialize)]
 pub struct Selection {
@@ -146,9 +146,26 @@ fn clipboard_seq() -> u32 {
 
 /// 合成 Ctrl+C（先松开可能残留的修饰键，否则会变成 Ctrl+Alt+C）。
 fn send_ctrl_c_safe() {
-    for vk in [
-        VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN,
-    ] {
+    // 等物理按键松开，否则目标软件仍会把它当成 Ctrl+Alt+C
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetAsyncKeyState(vk: i32) -> i16;
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed().as_millis() <= 400 {
+            let down = unsafe {
+                [0x11, 0x12, 0x10, 0x5B, 0x5C]
+                    .iter()
+                    .any(|&k| (GetAsyncKeyState(k) as u16 & 0x8000) != 0)
+            };
+            if !down {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+    }
+    for vk in [VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN] {
         tap(vk, true);
     }
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -170,7 +187,11 @@ fn tap(vk: VIRTUAL_KEY, up: bool) {
                 wVk: vk,
                 wScan: 0,
                 time: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 dwExtraInfo: 0,
             },
         },
@@ -201,7 +222,12 @@ unsafe fn bounding_rect(range: &IUIAutomationTextRange) -> (i32, i32, i32, i32) 
                 maxy = maxy.max(y + h);
             }
             if minx <= maxx && miny <= maxy {
-                return (minx as i32, miny as i32, (maxx - minx) as i32, (maxy - miny) as i32);
+                return (
+                    minx as i32,
+                    miny as i32,
+                    (maxx - minx) as i32,
+                    (maxy - miny) as i32,
+                );
             }
         }
     }

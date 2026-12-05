@@ -23,13 +23,13 @@
 use std::sync::mpsc::{sync_channel, SyncSender};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_C, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RMENU, VK_RSHIFT, VK_RWIN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW,
     GetWindowThreadProcessId, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HHOOK, MSG,
-    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEHWHEEL, WM_MOUSEWHEEL,
+    WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_RBUTTONUP,
 };
 
@@ -63,8 +63,7 @@ static DEBUG_LOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
 /// "正在内部合成 Ctrl+C"的深度计数。>0 时剪贴板监听应当忽略变化。
 /// 用计数而非布尔，因为抓取过程可能重叠。
-static INTERNAL_COPY_DEPTH: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+static INTERNAL_COPY_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// 供主程序查询：是否正在内部复制（用于跳过"复制即译"）。
 pub fn internal_copy_active() -> bool {
@@ -84,8 +83,7 @@ static LAST_INTERNAL_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::
 /// 还原动作本身又是一次剪贴板变化；如果用户原来剪贴板里就有东西（比如刚复制的
 /// 一段命令），监听会把"还原出来的旧内容"当成新复制，弹出莫名其妙的窗。
 /// 所以复制结束后的一小段时间内，剪贴板的变化一律不当作用户行为。
-static LAST_INTERNAL_AT: std::sync::Mutex<Option<std::time::Instant>> =
-    std::sync::Mutex::new(None);
+static LAST_INTERNAL_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// 内部复制结束后多久，剪贴板变化仍然视为"我们造成的"。
 const INTERNAL_SETTLE: std::time::Duration = std::time::Duration::from_millis(900);
@@ -137,9 +135,14 @@ enum Stage {
         moved: u32,
     },
     /// 正在拖拽（已超过 DRAG_PX）
-    Drag { pt: (i32, i32) },
+    Drag {
+        pt: (i32, i32),
+    },
     /// 单击完成，等第二次点击（判断双击）
-    WaitDouble { at: std::time::Instant, pt: (i32, i32) },
+    WaitDouble {
+        at: std::time::Instant,
+        pt: (i32, i32),
+    },
 }
 
 /// 选区矩形（物理像素）+ 该选区对应的文本，等鼠标移上来再翻译。
@@ -342,8 +345,33 @@ fn foreground_info(own_pid: u32) -> (u32, String, bool) {
     }
 }
 
+/// 等物理修饰键松开（最多 `timeout_ms`）。
+///
+/// 热键是 Ctrl+Alt+. 时，按下那一刻 Alt 还物理按着；此时注入 Ctrl+C
+/// 会被目标软件收成 Ctrl+Alt+C，VS Code 这类程序就不会复制。
+/// 光补发 keyup 不够——物理键还压着，系统仍认为它是按下的。
+fn wait_modifiers_released(timeout_ms: u64) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(vk: i32) -> i16;
+    }
+    let start = std::time::Instant::now();
+    loop {
+        let down = unsafe {
+            let keys = [0x11, 0x12, 0x10, 0x5B, 0x5C]; // Ctrl Alt Shift Win
+            keys.iter()
+                .any(|&k| (GetAsyncKeyState(k) as u16 & 0x8000) != 0)
+        };
+        if !down || start.elapsed().as_millis() > timeout_ms as u128 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(12));
+    }
+}
+
 /// 合成一次 Ctrl+C。
 fn send_ctrl_c() {
+    wait_modifiers_released(400);
     let key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -351,7 +379,11 @@ fn send_ctrl_c() {
                 wVk: vk,
                 wScan: 0,
                 time: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 dwExtraInfo: 0,
             },
         },
@@ -748,8 +780,8 @@ fn handle_mouse_inner(msg: u32, pt: (i32, i32), is_self: bool, state: &mut HookS
             // 当成普通点击、把 pending 清掉，第二次点击就不认双击了——
             // 表现就是"根本选不中词、弹窗再也不出现"。
             if let Stage::WaitDouble { at, pt: p } = state.stage {
-                let close = (pt.0 - p.0).abs() <= DOUBLE_CLICK_PX
-                    && (pt.1 - p.1).abs() <= DOUBLE_CLICK_PX;
+                let close =
+                    (pt.0 - p.0).abs() <= DOUBLE_CLICK_PX && (pt.1 - p.1).abs() <= DOUBLE_CLICK_PX;
                 if close && at.elapsed() <= DOUBLE_CLICK_WINDOW {
                     state.stage = Stage::Idle;
                     return Verdict::Armed;
@@ -890,12 +922,11 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     | WM_MOUSEWHEEL
                     | WM_MOUSEHWHEEL
             ) {
-                let msll = &*(lparam.0
-                    as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT);
+                let msll =
+                    &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::MSLLHOOKSTRUCT);
                 // 忽略我们自己合成出来的鼠标事件，避免自激
-                let injected = (msll.flags
-                    & windows::Win32::UI::WindowsAndMessaging::LLMHF_INJECTED)
-                    != 0;
+                let injected =
+                    (msll.flags & windows::Win32::UI::WindowsAndMessaging::LLMHF_INJECTED) != 0;
                 if !injected {
                     let pt = msll.pt;
                     let is_self = foreground_info(state.own_pid).2;
@@ -1019,7 +1050,11 @@ pub fn start(
                     Ok((text, via_clipboard)) => {
                         dbg(&format!(
                             "抓到选区「{text}」（{}），准备交给主程序",
-                            if via_clipboard { "经剪贴板" } else { "UIA·未碰剪贴板" }
+                            if via_clipboard {
+                                "经剪贴板"
+                            } else {
+                                "UIA·未碰剪贴板"
+                            }
                         ));
                         // 这里**不做"和上次相同就跳过"的去重**。
                         // 曾经加过，结果用户重新选同一段文字时被吞掉、不翻译了。
@@ -1039,6 +1074,18 @@ pub fn start(
 
         // ② 钩子线程：必须自己跑消息循环，否则低级钩子收不到回调
         std::thread::spawn(move || {
+            // 低级鼠标钩子是"系统全局"的：这个线程一旦被调度延迟，
+            // **整台机器的鼠标都会跟着顿**（就是用户说的"开软件几秒卡卡的"）。
+            // 提到最高优先级，避免和启动时的一堆初始化抢 CPU。
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetCurrentThread() -> *mut core::ffi::c_void;
+                fn SetThreadPriority(handle: *mut core::ffi::c_void, level: i32) -> i32;
+            }
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), 15); // TIME_CRITICAL
+            }
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -1051,7 +1098,8 @@ pub fn start(
 }
 
 /// 当前鼠标位置（物理像素），用作弹窗锚点。
-pub fn cursor_point() -> (i32, i32) {    let mut pt = POINT::default();
+pub fn cursor_point() -> (i32, i32) {
+    let mut pt = POINT::default();
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
     }

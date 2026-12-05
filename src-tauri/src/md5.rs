@@ -55,10 +55,7 @@ pub fn md5_hex(input: &[u8]) -> String {
             let tmp = d;
             d = c;
             c = b;
-            let sum = a
-                .wrapping_add(f)
-                .wrapping_add(K[i])
-                .wrapping_add(w[g]);
+            let sum = a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(w[g]);
             b = b.wrapping_add(sum.rotate_left(S[i]));
             a = tmp;
         }

@@ -1,8 +1,8 @@
 mod cache;
 mod dict;
+pub mod engine;
 mod glossary;
 mod md5;
-pub mod engine;
 mod ocr;
 mod selection;
 mod uia;
@@ -88,7 +88,8 @@ async fn run_engine(
                 if (el.contains("429") || el.contains("too many")) && attempt == 0 {
                     last_err = e;
                     let d = std::time::Duration::from_secs(2);
-                    let _ = tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
+                    let _ =
+                        tauri::async_runtime::spawn_blocking(move || std::thread::sleep(d)).await;
                     continue;
                 }
                 return Err(e);
@@ -136,17 +137,26 @@ async fn translate_parts_batch(
     let list = words.join("\n");
     let prompt = format!(
         "把下面每一行英文翻译成{}，只输出译文，保持行数一致，不要编号、不要解释：\n{}",
-        if target == "en" { "英文" } else { "简体中文" },
+        if target == "en" {
+            "英文"
+        } else {
+            "简体中文"
+        },
         list
     );
     let r = engine_translate_once(&prompt, target, id, cfg).await.ok()?;
     let lines: Vec<String> = r
         .translated
         .lines()
-        .map(|l| l.trim().trim_start_matches(|c: char| {
-            // 去掉模型爱加的 "1. " "- " 之类前缀
-            c.is_ascii_digit() || c == '.' || c == '-' || c == '、' || c == '）' || c == ')'
-        }).trim().to_string())
+        .map(|l| {
+            l.trim()
+                .trim_start_matches(|c: char| {
+                    // 去掉模型爱加的 "1. " "- " 之类前缀
+                    c.is_ascii_digit() || c == '.' || c == '-' || c == '、' || c == '）' || c == ')'
+                })
+                .trim()
+                .to_string()
+        })
         .filter(|l| !l.is_empty())
         .collect();
     if lines.len() != words.len() {
@@ -280,7 +290,8 @@ async fn translate_single(
             let mut parts: Vec<engine::CodePart> = Vec::new();
             let mut all_covered = true;
             for p in &words {
-                let upper_abbr = p.chars().all(|c| c.is_ascii_uppercase()) && p.chars().count() >= 2;
+                let upper_abbr =
+                    p.chars().all(|c| c.is_ascii_uppercase()) && p.chars().count() >= 2;
                 if upper_abbr {
                     parts.push(engine::CodePart {
                         raw: p.clone(),
@@ -525,7 +536,8 @@ fn looks_like_code(text: &str) -> bool {
                 let ident_like = !l.is_empty()
                     && !l.contains(' ')
                     && l.chars().any(|c| c.is_alphabetic())
-                    && l.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                    && l.chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
                 if ident_like && !right.trim().is_empty() {
                     return true;
                 }
@@ -670,7 +682,9 @@ async fn translate_with_fallback(
                 senses,
             });
         }
-        return Err("本地词典只收录单词（56 万条）；句子请换成「本地模型」或「DeepSeek 云端」".into());
+        return Err(
+            "本地词典只收录单词（56 万条）；句子请换成「本地模型」或「DeepSeek 云端」".into(),
+        );
     }
     // 分段上限按引擎区分。
     //
@@ -773,9 +787,7 @@ async fn translate(
     // ① 查缓存：命中就 0 延迟返回（本地模型推理慢，这一步最关键）。
     //    只对短文本用缓存，避免长文改动一个词就读到旧结果。
     // 关掉缓存开关时，读写都不做（相当于每次都重新请求）
-    let cache_on = state
-        .cache_on
-        .load(std::sync::atomic::Ordering::Relaxed);
+    let cache_on = state.cache_on.load(std::sync::atomic::Ordering::Relaxed);
     let cacheable = cache_on && text.chars().count() <= 500;
     if cacheable {
         let mut c = state.cache.lock().unwrap();
@@ -818,11 +830,16 @@ async fn translate(
 
     // ③ 写缓存（只写可信结果；"原样回显原文"这类失败结果一律不入缓存，
     //    否则用户会永远看到原文且再也改不掉）
-    if cacheable
-        && engine::is_valid_result(&text, &r.translated, &target)
-    {
+    if cacheable && engine::is_valid_result(&text, &r.translated, &target) {
         let mut c = state.cache.lock().unwrap();
-        c.put(&text, &target, &r.translated, &r.source, &r.parts, &r.senses);
+        c.put(
+            &text,
+            &target,
+            &r.translated,
+            &r.source,
+            &r.parts,
+            &r.senses,
+        );
         c.save();
     }
     Ok(r)
@@ -905,9 +922,7 @@ fn set_cloud_config(
 
 /// 用云端 key 发一次极短的翻译请求，验证 key 是否可用（设置页的"测试"按钮）。
 #[tauri::command]
-async fn test_cloud(
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
+async fn test_cloud(state: tauri::State<'_, AppState>) -> Result<String, String> {
     let cfg = state.local_cfg.lock().unwrap().clone();
     if cfg.api_key.trim().is_empty() {
         return Err("还没填 API Key".into());
@@ -1271,11 +1286,7 @@ fn get_cache_on(state: tauri::State<'_, AppState>) -> bool {
 }
 
 #[tauri::command]
-fn set_cache_on(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    value: bool,
-) -> bool {
+fn set_cache_on(app: tauri::AppHandle, state: tauri::State<'_, AppState>, value: bool) -> bool {
     state
         .cache_on
         .store(value, std::sync::atomic::Ordering::Relaxed);
@@ -1749,7 +1760,8 @@ fn apply_hotkeys(app: &tauri::AppHandle, translate: &str, window: &str) {
         if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(m), k)) {
             problems.push(format!("收起浮窗热键 {DEFAULT_HIDE_HOTKEY} 注册失败：{e}"));
         }
-    }    if let Some((m, k)) = parse_hotkey(DEFAULT_BOX_HOTKEY) {
+    }
+    if let Some((m, k)) = parse_hotkey(DEFAULT_BOX_HOTKEY) {
         if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(m), k)) {
             problems.push(format!("框选热键 {DEFAULT_BOX_HOTKEY} 注册失败：{e}"));
         }
@@ -1951,12 +1963,10 @@ fn hide_window(app: tauri::AppHandle) {
 /// Ctrl+Alt+F 触发：UIA 读选区 → 先弹"翻译中" → 翻译 → 填译文。
 /// 托盘里那个「划词翻译」勾选项的句柄。热键切换开关时用它把勾去掉/打上，
 /// 否则菜单上会显示过期状态。
-static TRAY_TOGGLE_ITEM: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>> =
-    Mutex::new(None);
+static TRAY_TOGGLE_ITEM: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>> = Mutex::new(None);
 
 /// 托盘里「选中自动弹窗」勾选项的句柄
-static TRAY_AUTO_ITEM: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>> =
-    Mutex::new(None);
+static TRAY_AUTO_ITEM: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>> = Mutex::new(None);
 
 /// 切换「选中后自动弹窗」。
 ///
@@ -1966,8 +1976,7 @@ async fn toggle_auto_popup(app: &tauri::AppHandle) {
     let new = {
         let st = app.state::<AppState>();
         let v = !st.auto_popup.load(std::sync::atomic::Ordering::Relaxed);
-        st.auto_popup
-            .store(v, std::sync::atomic::Ordering::Relaxed);
+        st.auto_popup.store(v, std::sync::atomic::Ordering::Relaxed);
         v
     };
     persist_flag(app, "auto_popup", new);
@@ -2055,13 +2064,9 @@ async fn chinese_gate_notice(app: &tauri::AppHandle, text: &str, cx: i32, cy: i3
     if cn_ok {
         return false;
     }
-    show_popup_toast(
-        app,
-        "选中的是中文，已跳过。右键托盘勾选「中文也翻译」即可翻译中文。",
-        cx,
-        cy,
-    )
-    .await;
+    // 纯中文：**完全静默**（用户明确要求"不要有反应"）。
+    // 既不弹窗，也不提示——想翻中文请在托盘里勾选「中文也翻译」。
+    let _ = (app, cx, cy);
     true
 }
 async fn handle_selection(app: tauri::AppHandle) {
@@ -2162,7 +2167,11 @@ static POPUP_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None
 ///
 /// 词典是 mmap 打开的，这个调用是纯内存操作（微秒级），
 /// 所以可以在拿锁的同一个作用域里同步做完，不会把锁带过 await。
-fn lookup_dict(state: &tauri::State<'_, AppState>, text: &str, target: &str) -> Option<dict::DictEntry> {
+fn lookup_dict(
+    state: &tauri::State<'_, AppState>,
+    text: &str,
+    target: &str,
+) -> Option<dict::DictEntry> {
     if !engine::is_zh_target(target) || !engine::is_lookup_word(text) {
         return None;
     }
@@ -2238,10 +2247,15 @@ fn set_dict_path(
 
 /// 用词典直接查一个词（设置页的"试查"用，也方便排查"为什么查不到"）
 #[tauri::command]
-fn dict_lookup(state: tauri::State<'_, AppState>, word: String) -> Result<Vec<engine::Sense>, String> {
+fn dict_lookup(
+    state: tauri::State<'_, AppState>,
+    word: String,
+) -> Result<Vec<engine::Sense>, String> {
     let guard = state.dict.lock().map_err(|_| "词典锁失败".to_string())?;
     let d = guard.as_ref().ok_or("词典未启用")?;
-    let e = d.lookup(&word).ok_or_else(|| format!("词典里没有「{word}」"))?;
+    let e = d
+        .lookup(&word)
+        .ok_or_else(|| format!("词典里没有「{word}」"))?;
     let senses = dict_entry_to_senses(&e);
     if senses.is_empty() {
         return Err("查到了词条但没有可用的中文释义".into());
@@ -2292,7 +2306,13 @@ async fn show_translation_popup(
         let cfg = state.local_cfg.lock().unwrap().clone();
         // 单个单词先查本地词典（毫秒级），查得到就不用启动模型
         let hit = lookup_dict(&state, text, target);
-        (id, cfg, state.cache_on.load(std::sync::atomic::Ordering::Relaxed) && text.chars().count() <= 500, hit)
+        (
+            id,
+            cfg,
+            state.cache_on.load(std::sync::atomic::Ordering::Relaxed)
+                && text.chars().count() <= 500,
+            hit,
+        )
     };
 
     // ① 命中本地缓存 → 秒出
@@ -2329,7 +2349,14 @@ async fn show_translation_popup(
         if cacheable {
             let state = app.state::<AppState>();
             let mut c = state.cache.lock().unwrap();
-            c.put(text, target, &payload.translated, "dict", &[], &payload.senses);
+            c.put(
+                text,
+                target,
+                &payload.translated,
+                "dict",
+                &[],
+                &payload.senses,
+            );
             c.save();
         }
         let _ = app.emit("popup:show", payload);
@@ -2363,7 +2390,8 @@ async fn show_translation_popup(
     match res {
         Ok(r) => {
             let (engine_lbl, fallback_from) = engine_label(&id, &r.source);
-            if cacheable && engine::is_valid_result(text, &r.translated, target) && !is_wordwise(&r) {
+            if cacheable && engine::is_valid_result(text, &r.translated, target) && !is_wordwise(&r)
+            {
                 let state = app.state::<AppState>();
                 let mut c = state.cache.lock().unwrap();
                 c.put(text, target, &r.translated, &r.source, &r.parts, &r.senses);
@@ -2410,7 +2438,8 @@ fn engine_label(id: &str, source: &str) -> (String, String) {
         "deepseek" => "DeepSeek 云端",
         "mymemory" => "MyMemory 免费接口",
         "google" => "Google 免费接口",
-        "baidu" => "百度翻译",         "dict" => "本地词典（离线）",
+        "baidu" => "百度翻译",
+        "dict" => "本地词典（离线）",
         _ => "未知引擎",
     };
     (label.to_string(), String::new())
@@ -2570,11 +2599,7 @@ fn split_ascii_runs(text: &str) -> Vec<(bool, String)> {
 ///
 /// 为什么不整段丢给引擎：百度对"中文+英文"混排会判定源语言为中文，
 /// 直接原样返回（zh→zh 是空操作）。实测确认，所以只能自己拆。
-async fn translate_mixed_only(
-    app: &tauri::AppHandle,
-    text: &str,
-    target: &str,
-) -> Option<String> {
+async fn translate_mixed_only(app: &tauri::AppHandle, text: &str, target: &str) -> Option<String> {
     let segs = crate::split_ascii_runs(text);
     // 选出值得翻译的英文片段：至少 3 个字母（纯数字/标点跳过）
     let idxs: Vec<usize> = segs
@@ -2589,10 +2614,7 @@ async fn translate_mixed_only(
         return None;
     }
 
-    let pieces: Vec<String> = idxs
-        .iter()
-        .map(|&i| segs[i].1.trim().to_string())
-        .collect();
+    let pieces: Vec<String> = idxs.iter().map(|&i| segs[i].1.trim().to_string()).collect();
 
     // 先看能不能本地解决：标识符（set_politics）和术语（mod）不该丢给引擎。
     // 引擎会把 mod 译成"摩登派青年"、set_politics 译成"集政治"，
@@ -2695,7 +2717,13 @@ pub(crate) async fn translate_and_emit(app: &tauri::AppHandle, text: &str) {
         let cfg = state.local_cfg.lock().unwrap().clone();
         // 单个单词先查本地词典，查得到就完全不碰模型（这才是"轻量"的关键）
         let hit = lookup_dict(&state, text, target);
-        (id, cfg, state.cache_on.load(std::sync::atomic::Ordering::Relaxed) && text.chars().count() <= 500, hit)
+        (
+            id,
+            cfg,
+            state.cache_on.load(std::sync::atomic::Ordering::Relaxed)
+                && text.chars().count() <= 500,
+            hit,
+        )
     };
 
     // ① 缓存命中 → 直接出，不再动引擎
@@ -2731,7 +2759,14 @@ pub(crate) async fn translate_and_emit(app: &tauri::AppHandle, text: &str) {
         if cacheable {
             let state = app.state::<AppState>();
             let mut c = state.cache.lock().unwrap();
-            c.put(text, target, &payload.translated, "dict", &[], &payload.senses);
+            c.put(
+                text,
+                target,
+                &payload.translated,
+                "dict",
+                &[],
+                &payload.senses,
+            );
             c.save();
         }
         let _ = app.emit("popup:show", payload);
@@ -2807,13 +2842,30 @@ pub(crate) async fn translate_and_emit(app: &tauri::AppHandle, text: &str) {
     match result {
         Ok(r) => {
             let (engine_lbl, fallback_from) = engine_label(&id, &r.source);
-            if cacheable && engine::is_valid_result(&final_text, &r.translated, target) && !is_wordwise(&r) {
+            if cacheable
+                && engine::is_valid_result(&final_text, &r.translated, target)
+                && !is_wordwise(&r)
+            {
                 let state = app.state::<AppState>();
                 let mut c = state.cache.lock().unwrap();
-                c.put(&final_text, target, &r.translated, &r.source, &r.parts, &r.senses);
+                c.put(
+                    &final_text,
+                    target,
+                    &r.translated,
+                    &r.source,
+                    &r.parts,
+                    &r.senses,
+                );
                 c.save();
             }
-            emit_translation(app, &final_text, r, fallback_from, engine_lbl, started.elapsed());
+            emit_translation(
+                app,
+                &final_text,
+                r,
+                fallback_from,
+                engine_lbl,
+                started.elapsed(),
+            );
         }
         Err(e) => {
             let payload = PopupPayload {
@@ -2826,14 +2878,7 @@ pub(crate) async fn translate_and_emit(app: &tauri::AppHandle, text: &str) {
     }
 }
 
-async fn show_popup_loading(
-    app: &tauri::AppHandle,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    source: &str,
-) {
+async fn show_popup_loading(app: &tauri::AppHandle, x: i32, y: i32, w: i32, h: i32, source: &str) {
     if let Some(popup) = app.get_webview_window("popup") {
         let pos = popup_pos(app, x, y, w, h).await;
         let _ = popup.set_position(tauri::PhysicalPosition::new(pos.0, pos.1));
@@ -2931,7 +2976,10 @@ async fn popup_pos(app: &tauri::AppHandle, x: i32, y: i32, _sel_w: i32, sel_h: i
         _ => (1920, 1080),
     };
     // 有真实尺寸就用真实尺寸，没显示过才退回常量
-    let (pw, ph) = match app.get_webview_window("popup").and_then(|p| p.outer_size().ok()) {
+    let (pw, ph) = match app
+        .get_webview_window("popup")
+        .and_then(|p| p.outer_size().ok())
+    {
         Some(s) if s.width > 0 && s.height > 0 => (s.width as i32, s.height as i32),
         _ => (POPUP_W as i32, POPUP_H as i32),
     };
@@ -3339,62 +3387,67 @@ pub fn run() {
             // 抓取抓歪了，就换剪贴板再抓一次、再翻一次。
             {
                 let h = app.handle().clone();
-                let h_select = h.clone();
-                let h_leave = h.clone();
-                let h_blank = h.clone();
-                let ok = selection::start(
-                    Box::new(move |text| {
-                        let h2 = h_select.clone();
-                        tauri::async_runtime::spawn(async move {
-                            // 关掉总开关 / 选中中文时，**连"翻译中"都不要闪**，
-                            // 所以这一关必须放在显示 loading 之前。
-                            // 自动弹窗关掉后，划词不再弹；手动快捷键不受影响
-                            if !h2
+                std::thread::spawn(move || {
+                    // 启动瞬间 WebView2 / 窗口 / 词典都在抢 CPU，这时装全局鼠标钩子
+                    // 会让整机鼠标顿几秒。推迟 1.2 秒，在后台线程里装。
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    let h_select = h.clone();
+                    let h_leave = h.clone();
+                    let h_blank = h.clone();
+                    let ok = selection::start(
+                        Box::new(move |text| {
+                            let h2 = h_select.clone();
+                            tauri::async_runtime::spawn(async move {
+                                // 关掉总开关 / 选中中文时，**连"翻译中"都不要闪**，
+                                // 所以这一关必须放在显示 loading 之前。
+                                // 自动弹窗关掉后，划词不再弹；手动快捷键不受影响
+                                if !h2
                                 .state::<AppState>()
                                 .auto_popup
                                 .load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                return;
-                            }
-                            if !translation_allowed(&h2, &text) {
-                                return;
-                            }
-                            let (px, py) = selection::cursor_point();
-                            // ① 立刻把弹窗顶出来显示"翻译中…"——体感快慢主要取决于这一步，
-                            //    而不是翻译本身有多快。以前是等翻译完才弹，所以显得慢。
-                            show_popup_loading_public(&h2, px, py, 0, 0, &text).await;
-                            // ② 只翻一次，直接出结果（不再先校验翻一遍、再翻一遍）
-                            translate_and_emit(&h2, &text).await;
-                        });
-                    }),
-                    // 鼠标离开选区 → 立刻收起弹窗（用户要求"移开就没"）
-                    Box::new(move || {
-                        let h3 = h_leave.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(p) = h3.get_webview_window("popup") {
-                                let _ = p.hide();
-                            }
-                            if let Ok(mut g) = POPUP_TEXT.lock() {
-                                *g = None;
-                            }
-                        });
-                    }),
-                    // 在空白处点击 → 同样收起弹窗
-                    Box::new(move || {
-                        let h4 = h_blank.clone();
-                        tauri::async_runtime::spawn(async move {
-                            if let Some(p) = h4.get_webview_window("popup") {
-                                let _ = p.hide();
-                            }
-                            if let Ok(mut g) = POPUP_TEXT.lock() {
-                                *g = None;
-                            }
-                        });
-                    }),
-                );
-                if !ok {
+                                {
+                                    return;
+                                    }
+                                if !translation_allowed(&h2, &text) {
+                                    return;
+                                    }
+                                let (px, py) = selection::cursor_point();
+                                // ① 立刻把弹窗顶出来显示"翻译中…"——体感快慢主要取决于这一步，
+                                //    而不是翻译本身有多快。以前是等翻译完才弹，所以显得慢。
+                                show_popup_loading_public(&h2, px, py, 0, 0, &text).await;
+                                // ② 只翻一次，直接出结果（不再先校验翻一遍、再翻一遍）
+                                translate_and_emit(&h2, &text).await;
+                                });
+                            }),
+                        // 鼠标离开选区 → 立刻收起弹窗（用户要求"移开就没"）
+                        Box::new(move || {
+                            let h3 = h_leave.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(p) = h3.get_webview_window("popup") {
+                                    let _ = p.hide();
+                                    }
+                                if let Ok(mut g) = POPUP_TEXT.lock() {
+                                    *g = None;
+                                    }
+                                });
+                            }),
+                        // 在空白处点击 → 同样收起弹窗
+                        Box::new(move || {
+                            let h4 = h_blank.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if let Some(p) = h4.get_webview_window("popup") {
+                                    let _ = p.hide();
+                                    }
+                                if let Ok(mut g) = POPUP_TEXT.lock() {
+                                    *g = None;
+                                    }
+                                });
+                            }),
+                        );
+                    if !ok {
                     eprintln!("[选区] 鼠标钩子未启用，划词翻译将依赖 Alt+. 或复制即译");
-                }
+                    }
+                });
             }
 
             // 后台线程：轮询剪贴板，检测到新的可翻译文本时，在鼠标附近弹译窗。
@@ -3720,8 +3773,13 @@ mod code_fallback_tests {
                 words.push(std::mem::take(&mut cur));
             }
         }
-        if !cur.is_empty() { words.push(cur); }
-        assert_eq!(words, vec!["const", "cache", "new", "Map", "if", "x", "return"]);
+        if !cur.is_empty() {
+            words.push(cur);
+        }
+        assert_eq!(
+            words,
+            vec!["const", "cache", "new", "Map", "if", "x", "return"]
+        );
         // 反推：把这些词逐个替换回原文，其余字符必须完全一致
         let mut rebuilt = String::new();
         let mut it = words.iter();
@@ -3748,12 +3806,14 @@ mod code_detect_tests {
     #[test]
     fn prose_is_not_code() {
         // 正常英文段落：括号、引号、破折号都有，但绝不能被当成代码
-        let prose = "Discussions of the theory and practice of translation reach back into antiquity \
+        let prose =
+            "Discussions of the theory and practice of translation reach back into antiquity \
 and show remarkable continuities. The ancient Greeks distinguished between 'metaphrasis' \
 (a literal translation) and 'hermeneia' (a translation with interpretation).";
         assert!(!looks_like_code(prose), "英文段落被误判成代码");
 
-        let prose2 = "This distinction was adopted by English poet and translator John Dryden (1631-1700), \
+        let prose2 =
+            "This distinction was adopted by English poet and translator John Dryden (1631-1700), \
 who described translation as the judicious blending of these two modes.";
         assert!(!looks_like_code(prose2), "第二段也被误判");
     }
@@ -3761,10 +3821,14 @@ who described translation as the judicious blending of these two modes.";
     #[test]
     fn prose_with_braces_and_flags_is_not_code() {
         // 截图里被误判的真实文本：有花括号注释、有 --flag
-        let t = "If at any point you are missing libraries in your IDE, or you've run into problems \
+        let t =
+            "If at any point you are missing libraries in your IDE, or you've run into problems \
 you can run `gradlew --refresh-dependencies` to refresh the local cache. `gradlew clean` to reset \
 everything {this does not affect your code} and then start the process again.";
-        assert!(!looks_like_code(t), "带花括号注释和 --flag 的英文段落被误判成代码");
+        assert!(
+            !looks_like_code(t),
+            "带花括号注释和 --flag 的英文段落被误判成代码"
+        );
     }
 
     #[test]
@@ -3780,11 +3844,15 @@ everything {this does not affect your code} and then start the process again.";
     #[test]
     fn mixed_detection() {
         // 中文 + 英文单词 → 混排
-        assert!(crate::engine::is_mixed("这个 mod 里的 set_politics 决定 ruling_party"));
+        assert!(crate::engine::is_mixed(
+            "这个 mod 里的 set_politics 决定 ruling_party"
+        ));
         // 纯中文 → 不是
         assert!(!crate::engine::is_mixed("这是一段纯中文的说明文字"));
         // 纯英文 → 不是
-        assert!(!crate::engine::is_mixed("the quick brown fox jumps over the lazy dog"));
+        assert!(!crate::engine::is_mixed(
+            "the quick brown fox jumps over the lazy dog"
+        ));
         // 中文里夹一个英文词 → 不算混排（避免把正常中文句子也拆）
         assert!(!crate::engine::is_mixed("这个问题很 common 但只有一词"));
     }
@@ -3793,8 +3861,12 @@ everything {this does not affect your code} and then start the process again.";
     fn code_is_code() {
         assert!(looks_like_code("shop->setPos(520, 45);"));
         assert!(looks_like_code("scene->addItem(shop);"));
-        assert!(looks_like_code("has_completed_focus = JAP_advance_one_hundred_million_fireballs"));
-        assert!(looks_like_code("if (type < 40) {\n    zombie = new BasicZombie;\n}"));
+        assert!(looks_like_code(
+            "has_completed_focus = JAP_advance_one_hundred_million_fireballs"
+        ));
+        assert!(looks_like_code(
+            "if (type < 40) {\n    zombie = new BasicZombie;\n}"
+        ));
         assert!(looks_like_code("void MainWindow::onTimer()"));
     }
 }

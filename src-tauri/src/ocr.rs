@@ -20,7 +20,7 @@ use windows::{
     Storage::Streams::DataWriter,
     Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         HGDIOBJ, SRCCOPY,
     },
 };
@@ -317,8 +317,12 @@ unsafe fn capture_region_bgra(x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>,
 /// 把 BGRA 像素塞进 SoftwareBitmap。
 fn make_bitmap(bgra: &[u8], width: u32, height: u32) -> Result<SoftwareBitmap, String> {
     let writer = DataWriter::new().map_err(|e| format!("DataWriter: {e}"))?;
-    writer.WriteBytes(bgra).map_err(|e| format!("WriteBytes: {e}"))?;
-    let buffer = writer.DetachBuffer().map_err(|e| format!("DetachBuffer: {e}"))?;
+    writer
+        .WriteBytes(bgra)
+        .map_err(|e| format!("WriteBytes: {e}"))?;
+    let buffer = writer
+        .DetachBuffer()
+        .map_err(|e| format!("DetachBuffer: {e}"))?;
     w(SoftwareBitmap::CreateCopyFromBuffer(
         &buffer,
         BitmapPixelFormat::Bgra8,
@@ -402,7 +406,6 @@ fn save_bmp(bgra: &[u8], w: usize, h: usize, path: &std::path::Path) -> std::io:
 fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x4E00..=0x9FFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF)
 }
-
 
 #[cfg(test)]
 mod tests {

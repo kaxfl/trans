@@ -56,7 +56,8 @@ impl Dict {
     pub fn open(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("打开词典失败: {e}"))?;
         // SAFETY: 词典文件是只读的静态数据，程序运行期间不会被别的进程改写。
-        let mmap = unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("映射词典失败: {e}"))?;
+        let mmap =
+            unsafe { memmap2::Mmap::map(&file) }.map_err(|e| format!("映射词典失败: {e}"))?;
         if mmap.len() < 20 || &mmap[0..8] != b"ECDICT01" {
             return Err("词典文件格式不对（缺少 ECDICT01 魔数）".into());
         }
@@ -84,7 +85,12 @@ impl Dict {
         }
         let target = hash_word(&key);
         let rd_u32 = |o: usize| -> u32 {
-            u32::from_le_bytes([self.mmap[o], self.mmap[o + 1], self.mmap[o + 2], self.mmap[o + 3]])
+            u32::from_le_bytes([
+                self.mmap[o],
+                self.mmap[o + 1],
+                self.mmap[o + 2],
+                self.mmap[o + 3],
+            ])
         };
 
         // 索引区按 hash 升序 → 二分找到"第一个 hash == target"的位置

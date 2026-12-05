@@ -300,7 +300,9 @@ pub fn strip_thinking(s: &str) -> String {
                 break; // 防御：异常输入别死循环
             }
             let Some(i) = out.find(open) else { break };
-            let Some(j) = out[i + open.len()..].find(close) else { break };
+            let Some(j) = out[i + open.len()..].find(close) else {
+                break;
+            };
             out.replace_range(i..i + open.len() + j + close.len(), "");
         }
     }
@@ -491,7 +493,8 @@ impl LocalEngine {
         // 用户不该被要求"记得先启动 Ollama"。只有真的要用模型时才做这件事，
         // 而且放到阻塞线程池里——启动+等待端口最多十几秒，不能卡住异步运行时。
         let base_owned = base.to_string();
-        let _ = tauri::async_runtime::spawn_blocking(move || ensure_local_server(&base_owned)).await;
+        let _ =
+            tauri::async_runtime::spawn_blocking(move || ensure_local_server(&base_owned)).await;
 
         // ① Ollama 原生端点（能真正关掉思维链）
         match self.post_chat(base, true, system, user).await {
@@ -844,8 +847,7 @@ fn local_target(base: &str) -> Option<(String, u16)> {
         Some((h, p)) => (h.to_string(), p.parse::<u16>().ok()?),
         None => (hostport.to_string(), 80),
     };
-    let is_local =
-        host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]";
+    let is_local = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]";
     if !is_local {
         return None;
     }
@@ -1236,9 +1238,11 @@ pub fn list() -> Vec<(&'static str, &'static str, bool)> {
 
 /// 引擎 id 是否合法
 pub fn exists(id: &str) -> bool {
-    matches!(id, "dict" | "local" | "deepseek" | "mymemory" | "google" | "baidu")
+    matches!(
+        id,
+        "dict" | "local" | "deepseek" | "mymemory" | "google" | "baidu"
+    )
 }
-
 
 // ---------------- 百度翻译（开放平台 API） ----------------
 
@@ -1339,10 +1343,7 @@ async fn baidu_once(appid: &str, key: &str, text: &str, to: &str) -> Result<Stri
         return Err(format!("百度翻译 {code}：{hint}"));
     }
 
-    let arr = v["trans_result"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let arr = v["trans_result"].as_array().cloned().unwrap_or_default();
     let dst = arr
         .iter()
         .filter_map(|x| x["dst"].as_str())
@@ -1405,7 +1406,10 @@ mod tests {
         assert_eq!(strip_thinking("Translation: 你好"), "你好");
         assert_eq!(strip_thinking("  你好  "), "你好");
         // 关键回归用例：模型只吐了个结尾标记，正文必须保住
-        assert_eq!(strip_thinking("双精度最后更新时间 /think"), "双精度最后更新时间");
+        assert_eq!(
+            strip_thinking("双精度最后更新时间 /think"),
+            "双精度最后更新时间"
+        );
         assert_eq!(strip_thinking("敏捷的棕色狐狸 /think"), "敏捷的棕色狐狸");
         assert_eq!(strip_thinking("/think"), "");
         // 中译英时模型偶尔会把 /no_think 甩在句尾（实测：`return /no_think`）
@@ -1414,10 +1418,7 @@ mod tests {
         // 长标记先删，不能留下 /no_ 残片
         assert_eq!(strip_thinking("ok /no_think"), "ok");
         // 成对思维链块整体去掉，保留后面的正文
-        assert_eq!(
-            strip_thinking("<think>嗯，让我想想</think>你好"),
-            "你好"
-        );
+        assert_eq!(strip_thinking("<think>嗯，让我想想</think>你好"), "你好");
     }
 
     /// 自动方向：有中文翻英文，没中文翻中文。
@@ -1463,10 +1464,7 @@ mod tests {
             "测试前提不成立：11434 已经在监听，请先停掉 Ollama"
         );
         ensure_local_server("http://127.0.0.1:11434");
-        assert!(
-            tcp_ready(&host, port, 800),
-            "自动启动失败：11434 仍不可达"
-        );
+        assert!(tcp_ready(&host, port, 800), "自动启动失败：11434 仍不可达");
     }
 }
 
@@ -1476,16 +1474,28 @@ mod preamble_tests {
 
     #[test]
     fn strips_model_smalltalk() {
-        assert_eq!(strip_preamble("翻译成简体中文：这是一段译文。"), "这是一段译文。");
-        assert_eq!(strip_preamble("以下是翻译：\n\n这是一段译文。"), "这是一段译文。");
-        assert_eq!(strip_preamble("Translation: This is a sentence."), "This is a sentence.");
+        assert_eq!(
+            strip_preamble("翻译成简体中文：这是一段译文。"),
+            "这是一段译文。"
+        );
+        assert_eq!(
+            strip_preamble("以下是翻译：\n\n这是一段译文。"),
+            "这是一段译文。"
+        );
+        assert_eq!(
+            strip_preamble("Translation: This is a sentence."),
+            "This is a sentence."
+        );
         assert_eq!(strip_preamble("简体中文：内容"), "内容");
     }
 
     #[test]
     fn keeps_normal_text() {
         // 正文里出现"翻译"但不带冒号 → 不动
-        assert_eq!(strip_preamble("翻译是一门古老的手艺。"), "翻译是一门古老的手艺。");
+        assert_eq!(
+            strip_preamble("翻译是一门古老的手艺。"),
+            "翻译是一门古老的手艺。"
+        );
         assert_eq!(strip_preamble("这是普通译文。"), "这是普通译文。");
     }
 }
