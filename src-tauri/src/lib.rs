@@ -2478,9 +2478,19 @@ fn translation_allowed(app: &tauri::AppHandle, text: &str) -> bool {
     if engine::is_mixed(text) {
         return true;
     }
-    let cn_source = engine::has_cjk(text) && engine::is_zh_target(engine::auto_target(text));
-    if cn_source && !st.cn_ok.load(std::sync::atomic::Ordering::Relaxed) {
-        return false;
+    // 这里要判断的是**源语言是不是中文**，而不是目标语言。
+    //
+    // 旧写法 `has_cjk(text) && is_zh_target(auto_target(text))` 逻辑是反的：
+    // 纯中文 + 自动方向时 auto_target 返回 "en"，is_zh_target("en") 为假，
+    // 于是这道"中文不翻"的关根本拦不住 —— 纯中文照样被翻成英文。
+    let src_is_zh = engine::has_cjk(text) && !engine::is_mixed(text);
+    if src_is_zh {
+        // 用户在设置里明确选了外语目标（English / 日本語…）时，才是真想译出去
+        let user_targets_foreign = engine::target_pref() != "auto";
+        let cn_ok = st.cn_ok.load(std::sync::atomic::Ordering::Relaxed);
+        if !cn_ok && !user_targets_foreign {
+            return false;
+        }
     }
     true
 }

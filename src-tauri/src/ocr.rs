@@ -44,29 +44,54 @@ pub fn recognize(x: i32, y: i32, w: i32, h: i32) -> Result<String, String> {
         (bgra, w as u32, h as u32)
     };
 
-    // ② 灰度 + 对比度拉伸 + 锐化
-    enhance(&mut data, sw as usize, sh as usize);
+    // ② 预处理：生成多个版本，各自跑一遍 OCR，取最优。
+    //
+    // 为什么要多版本：艺术字常见"浅色字 + 深色底"、"渐变底 + 描边字"，
+    // 单一对比度拉伸对付不了。这里同时准备：
+    //   a) 灰度 + 百分位拉伸（常规文档、浅灰小字）
+    //   b) Otsu 自适应二值化（背景有渐变/彩色时更稳）
+    //   c) 若整体偏暗，再倒一次（深底浅字）
+    let (w_u, h_u) = (sw as usize, sh as usize);
+    let dark_bg = mean_luma(&data, w_u, h_u) < 118;
+    let mut variants: Vec<Vec<u8>> = Vec::new();
 
-    // 诊断开关：设 JFY_OCR_DEBUG=1 时，把 OCR 实际看到的图存成 BMP，
-    // 方便判断"识别不出来"到底是预处理问题还是引擎问题。
+    let mut gray = to_gray(&data, w_u, h_u);
+    if dark_bg {
+        invert(&mut gray);
+    }
+    // a) 拉伸 + 锐化
+    let mut a = gray.clone();
+    stretch(&mut a);
+    sharpen(&mut a, w_u, h_u);
+    variants.push(a);
+    // b) Otsu 二值化（不锐化，避免噪点被放大）
+    let mut b = gray.clone();
+    otsu(&mut b);
+    variants.push(b);
+
     if std::env::var("JFY_OCR_DEBUG").is_ok() {
-        let path = std::env::temp_dir().join(format!("ocr-debug-{}.bmp", x));
-        if let Err(e) = save_bmp(&data, sw as usize, sh as usize, &path) {
-            eprintln!("[OCR] 保存调试图失败: {e}");
-        } else {
-            eprintln!("[OCR] 调试图: {}", path.display());
+        let path = std::env::temp_dir().join(format!("ocr-debug-{x}.bmp"));
+        for (i, v) in variants.iter().enumerate() {
+            let p = std::env::temp_dir().join(format!("ocr-debug-{x}-{i}.bmp"));
+            let mut bgra = gray_to_bgra(v);
+            let _ = save_bmp(&mut bgra, w_u, h_u, &p);
         }
+        eprintln!("[OCR] 调试图输出到 {}", path.display());
     }
 
-    let bitmap = make_bitmap(&data, sw, sh)?;
-
-    // ③ 多语言取最优
+    // ③ 每个版本 × 每种语言都试，取字符数最多的结果
     let mut best: Option<(usize, String)> = None;
-    for tag in candidate_languages() {
-        if let Some(text) = unsafe { ocr_with(&bitmap, &tag) } {
-            let score = text.chars().filter(|c| c.is_alphanumeric()).count();
-            if score > 0 && best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                best = Some((score, text));
+    for v in &variants {
+        let bgra = gray_to_bgra(v);
+        let Ok(bitmap) = make_bitmap(&bgra, sw, sh) else {
+            continue;
+        };
+        for tag in candidate_languages() {
+            if let Some(text) = unsafe { ocr_with(&bitmap, &tag) } {
+                let score = text.chars().filter(|c| c.is_alphanumeric()).count();
+                if score > 0 && best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                    best = Some((score, text));
+                }
             }
         }
     }
@@ -89,30 +114,65 @@ pub fn recognize(x: i32, y: i32, w: i32, h: i32) -> Result<String, String> {
     }
 }
 
-/// 灰度化 → 百分位对比度拉伸 → 3×3 锐化。
-///
-/// 为什么用百分位而不是固定阈值：截图里既有纯白底，也有浅灰底（图表卡片），
-/// 固定阈值会在浅色区域把字也一起去掉。按 2%~98% 分位拉满对两种情况都适用。
-fn enhance(bgra: &mut [u8], w: usize, h: usize) {
-    if w == 0 || h == 0 || bgra.len() < w * h * 4 {
+/// 取平均亮度，用于判断是不是"深底浅字"。
+fn mean_luma(bgra: &[u8], w: usize, h: usize) -> u32 {
+    let n = (w * h).max(1);
+    let mut sum: u64 = 0;
+    for i in 0..n {
+        let p = i * 4;
+        if p + 2 >= bgra.len() {
+            break;
+        }
+        let b = bgra[p] as u64;
+        let g = bgra[p + 1] as u64;
+        let r = bgra[p + 2] as u64;
+        sum += (r * 299 + g * 587 + b * 114) / 1000;
+    }
+    (sum / n as u64) as u32
+}
+
+/// BGRA → 灰度单通道。
+fn to_gray(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let n = w * h;
+    let mut out = vec![255u8; n];
+    for i in 0..n {
+        let p = i * 4;
+        if p + 2 >= bgra.len() {
+            break;
+        }
+        let b = bgra[p] as u32;
+        let g = bgra[p + 1] as u32;
+        let r = bgra[p + 2] as u32;
+        out[i] = ((r * 299 + g * 587 + b * 114) / 1000) as u8;
+    }
+    out
+}
+
+/// 灰度 → BGRA（三通道相同）。
+fn gray_to_bgra(gray: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(gray.len() * 4);
+    for &v in gray {
+        out.extend_from_slice(&[v, v, v, 255]);
+    }
+    out
+}
+
+fn invert(gray: &mut [u8]) {
+    for v in gray.iter_mut() {
+        *v = 255 - *v;
+    }
+}
+
+/// 百分位对比度拉伸 + gamma 1.3。
+fn stretch(gray: &mut [u8]) {
+    let n = gray.len();
+    if n == 0 {
         return;
     }
-    let n = w * h;
-
-    // 灰度 + 直方图
-    let mut gray = vec![0u8; n];
     let mut hist = [0u32; 256];
-    for i in 0..n {
-        let b = bgra[i * 4] as u32;
-        let g = bgra[i * 4 + 1] as u32;
-        let r = bgra[i * 4 + 2] as u32;
-        // 亮度（整数近似）
-        let l = ((r * 299 + g * 587 + b * 114) / 1000) as u8;
-        gray[i] = l;
-        hist[l as usize] += 1;
+    for &v in gray.iter() {
+        hist[v as usize] += 1;
     }
-
-    // 2% / 98% 分位
     let low_target = (n as u32) * 2 / 100;
     let high_target = (n as u32) * 98 / 100;
     let mut acc = 0u32;
@@ -134,50 +194,77 @@ fn enhance(bgra: &mut [u8], w: usize, h: usize) {
         }
     }
     if hi <= lo + 8 {
-        // 几乎单色（全白/全黑）→ 不做拉伸，免得把噪声放大成整片黑
         lo = 0;
         hi = 255;
     }
     let span = (hi as i32 - lo as i32).max(1);
-
-    // 拉伸 + gamma 1.3（把中灰压深一点，浅灰字更实）
     let mut lut = [0u8; 256];
     for v in 0..256usize {
         let mut x = (v as i32 - lo as i32) * 255 / span;
-        if x < 0 {
-            x = 0;
-        }
-        if x > 255 {
-            x = 255;
-        }
+        x = x.clamp(0, 255);
         let f = (x as f32 / 255.0).powf(1.3) * 255.0;
         lut[v] = f.round().clamp(0.0, 255.0) as u8;
     }
-    for i in 0..n {
-        gray[i] = lut[gray[i] as usize];
+    for v in gray.iter_mut() {
+        *v = lut[*v as usize];
     }
+}
 
-    // 3×3 锐化（中心 5，上下左右 -1）
-    let mut sharp = gray.clone();
+/// 3×3 锐化（中心 5，四周 -1）。
+fn sharpen(gray: &mut [u8], w: usize, h: usize) {
+    let src = gray.to_vec();
     for y in 1..h.saturating_sub(1) {
         for x in 1..w.saturating_sub(1) {
             let i = y * w + x;
-            let c = gray[i] as i32 * 5
-                - gray[i - 1] as i32
-                - gray[i + 1] as i32
-                - gray[i - w] as i32
-                - gray[i + w] as i32;
-            sharp[i] = c.clamp(0, 255) as u8;
+            let c = src[i] as i32 * 5
+                - src[i - 1] as i32
+                - src[i + 1] as i32
+                - src[i - w] as i32
+                - src[i + w] as i32;
+            gray[i] = c.clamp(0, 255) as u8;
         }
     }
+}
 
-    // 写回 BGRA（灰度图）
-    for i in 0..n {
-        let v = sharp[i];
-        bgra[i * 4] = v;
-        bgra[i * 4 + 1] = v;
-        bgra[i * 4 + 2] = v;
-        bgra[i * 4 + 3] = 255;
+/// Otsu 全局二值化：自动找前景/背景分界，对渐变底、彩色底比固定阈值稳。
+fn otsu(gray: &mut [u8]) {
+    let n = gray.len();
+    if n == 0 {
+        return;
+    }
+    let mut hist = [0f64; 256];
+    for &v in gray.iter() {
+        hist[v as usize] += 1.0;
+    }
+    let total = n as f64;
+    let mut sum_all = 0.0;
+    for (i, &c) in hist.iter().enumerate() {
+        sum_all += i as f64 * c;
+    }
+    let mut sum_b = 0.0;
+    let mut w_b = 0.0;
+    let mut best_t = 128usize;
+    let mut best_var = -1.0;
+    for t in 0..256 {
+        w_b += hist[t];
+        if w_b == 0.0 {
+            continue;
+        }
+        let w_f = total - w_b;
+        if w_f == 0.0 {
+            break;
+        }
+        sum_b += t as f64 * hist[t];
+        let m_b = sum_b / w_b;
+        let m_f = (sum_all - sum_b) / w_f;
+        let var = w_b * w_f * (m_b - m_f) * (m_b - m_f);
+        if var > best_var {
+            best_var = var;
+            best_t = t;
+        }
+    }
+    for v in gray.iter_mut() {
+        *v = if (*v as usize) > best_t { 255 } else { 0 };
     }
 }
 
@@ -411,36 +498,50 @@ fn is_cjk(c: char) -> bool {
 mod tests {
     use super::*;
 
-    /// 浅灰字（153）配白底（255）：增强后字应明显变黑、底保持白。
+    /// 浅灰字（153）配白底（255）：拉伸 + Otsu 都应把字变黑、底保持白。
     #[test]
-    fn enhance_boost_low_contrast_text() {
+    fn preprocessing_boosts_low_contrast_text() {
         let (w, h) = (60usize, 20usize);
-        let mut buf = vec![255u8; w * h * 4];
-        // 中间画两行"文字"像素：灰度 153
+        let mut gray = vec![255u8; w * h];
         for y in 6..14 {
             for x in 10..50 {
                 if x % 3 != 0 {
-                    let i = (y * w + x) * 4;
-                    buf[i] = 153;
-                    buf[i + 1] = 153;
-                    buf[i + 2] = 153;
+                    gray[y * w + x] = 153;
                 }
             }
         }
-        enhance(&mut buf, w, h);
+        let bg_idx = w + 1;
+        let mut text_idx = Vec::new();
+        for y in 6..14 {
+            for x in 10..50 {
+                if x % 3 != 0 {
+                    text_idx.push(y * w + x);
+                }
+            }
+        }
 
-        let bg = buf[(1 * w + 1) * 4] as i32;
-        let mut darkest = 255i32;
-        for y in 6..14 {
-            for x in 10..50 {
-                if x % 3 != 0 {
-                    let v = buf[(y * w + x) * 4] as i32;
-                    darkest = darkest.min(v);
-                }
-            }
-        }
-        assert!(bg > 230, "背景应保持白，实际 {bg}");
-        assert!(darkest < 100, "文字应变黑，实际最暗 {darkest}");
+        // 拉伸
+        let mut a = gray.clone();
+        stretch(&mut a);
+        assert!(a[bg_idx] > 230, "拉伸后背景应保持白，实际 {}", a[bg_idx]);
+        let darkest = text_idx.iter().map(|&i| a[i]).min().unwrap();
+        assert!(darkest < 100, "拉伸后文字应变黑，实际 {darkest}");
+
+        // Otsu
+        let mut b = gray.clone();
+        otsu(&mut b);
+        assert_eq!(b[bg_idx], 255, "Otsu 后背景应为白");
+        assert_eq!(*text_idx.iter().map(|&i| &b[i]).min().unwrap(), 0, "Otsu 后文字应为黑");
+    }
+
+    /// 深色底自动反色判断。
+    #[test]
+    fn dark_background_detected() {
+        let (w, h) = (10usize, 10usize);
+        let dark = vec![30u8, 30, 30, 255].repeat(w * h);
+        let light = vec![240u8, 240, 240, 255].repeat(w * h);
+        assert!(mean_luma(&dark, w, h) < 118);
+        assert!(mean_luma(&light, w, h) >= 118);
     }
 
     /// 放大倍数的边界：大区域不放大（避免超过 OCR 尺寸上限）。
