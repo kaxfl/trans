@@ -1029,13 +1029,12 @@ pub fn start(
             on_click_outside,
         });
 
-        let Ok(hook) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) else {
-            eprintln!("[选区] 安装鼠标钩子失败，将只能靠复制即译");
-            dbg("SetWindowsHookExW 失败");
-            return false;
-        };
-        let hook_ptr = SendHook(hook.0 as usize);
-        dbg(&format!("鼠标钩子已安装 (pid={own_pid})"));
+        // 低级鼠标钩子**必须由要跑消息循环的那个线程安装**。
+        // 之前是调用方线程安装、另开线程跑循环：只有调用方是主线程
+        // （Tauri 自带消息泵）时才碰巧能用；一旦从后台线程调用，
+        // 钩子就永远收不到回调 —— 表现就是"自动划词突然不工作了"。
+        // 现在把安装动作放进钩子线程自己，并用一个 channel 把结果同步回来。
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
 
         // ① 工作线程：负责"等待选区稳定 → 抓取 → 回调"
         std::thread::spawn(move || {
@@ -1086,14 +1085,31 @@ pub fn start(
                 let _ = SetThreadPriority(GetCurrentThread(), 15); // TIME_CRITICAL
             }
 
+            // 在本线程安装钩子，然后再进消息循环
+            let hook = match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) {
+                Ok(h) => h,
+                Err(_) => {
+                    eprintln!("[选区] 安装鼠标钩子失败，将只能靠复制即译");
+                    dbg("SetWindowsHookExW 失败");
+                    let _ = ready_tx.send(false);
+                    return;
+                }
+            };
+            dbg("鼠标钩子已安装");
+            let _ = ready_tx.send(true);
+
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let _ = UnhookWindowsHookEx(HHOOK(hook_ptr.0 as *mut core::ffi::c_void));
+            let _ = UnhookWindowsHookEx(hook);
         });
-        true
+
+        // 等钩子线程回报安装结果（最多 2 秒）
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap_or(false)
     }
 }
 
